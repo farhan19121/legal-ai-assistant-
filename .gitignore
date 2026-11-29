@@ -16,6 +16,11 @@ chatbot.db
 chatbot.db-shm
 chatbot.db-wal
 legal_db/
+legal_db_*/
+
+# Eval run outputs and embedding cache (golden.jsonl IS tracked)
+evals/results/
+evals/.embed_cache.json
 
 # Legal documents (copyright / size) - add your own locally
 data/*.pdf

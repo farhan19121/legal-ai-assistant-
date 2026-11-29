@@ -2,6 +2,8 @@ langgraph
 langgraph-checkpoint-sqlite
 langchain-core
 langchain-google-genai
+langchain-openai
+langchain-nvidia-ai-endpoints
 langchain-community
 langchain-chroma
 langchain-text-splitters

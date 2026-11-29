@@ -1,6 +1,6 @@
 # AI Legal Study Assistant (India)
 
-A Streamlit + LangGraph chatbot (Gemini) that helps junior corporate lawyers study
+A Streamlit + LangGraph chatbot (NVIDIA NIM) that helps junior corporate lawyers study
 Indian consumer-protection and corporate-law cases. Answers are grounded in retrieved
 sources and checked by a citation verifier.
 
@@ -8,7 +8,7 @@ sources and checked by a citation verifier.
 
 ## Features
 - Research, Study (Socratic) and Draft modes
-- Local legal database search (Chroma + Gemini embeddings)
+- Local legal database search (Chroma + NVIDIA embeddings)
 - Consumer forum jurisdiction and limitation calculator
 - Optional Indian Kanoon search (needs a token)
 - Citation verifier with a verified badge and a sources panel
@@ -22,8 +22,9 @@ python -m pip install -r requirements.txt
 
 Create a `.env` file:
 ```
-GOOGLE_API_KEY=your_gemini_key
-GEMINI_MODEL=gemini-2.5-flash
+NVIDIA_API_KEY=your_nvidia_key
+NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+NVIDIA_EMBED_MODEL=nvidia/nemotron-3.5-embed-1b
 INDIAN_KANOON_TOKEN=optional
 ```
 

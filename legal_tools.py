@@ -14,12 +14,22 @@ from langchain_core.tools import tool
 load_dotenv()
 
 DB_DIR = os.getenv("LEGAL_DB_DIR", "legal_db")
+# Embedding provider: "nvidia" (default) or "gemini".
+# If you switch this, delete legal_db/ and re-run ingest.py, because vectors from
+# different embedding models are not compatible. Ingest and the chatbot must use the same provider.
+EMBED_PROVIDER = os.getenv("EMBED_PROVIDER", "nvidia").lower()
 EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "models/gemini-embedding-001")
+NVIDIA_EMBED_MODEL = os.getenv("NVIDIA_EMBED_MODEL", "nvidia/nemotron-3.5-embed-1b")
 
 _vectorstore = None
 
 
 def get_embeddings():
+    if EMBED_PROVIDER == "nvidia":
+        from langchain_nvidia_ai_endpoints import NVIDIAEmbeddings
+
+        return NVIDIAEmbeddings(model=NVIDIA_EMBED_MODEL, truncate="END")
+
     from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
     return GoogleGenerativeAIEmbeddings(model=EMBED_MODEL)
@@ -38,28 +48,51 @@ def _get_vectorstore():
 
 
 # ---------------------------------------------------------------------------
+# Retrieval core: single source of truth, used by the chatbot tool AND by evals/
+# ---------------------------------------------------------------------------
+RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "6"))
+
+
+def retrieve(query: str, k: int = RETRIEVAL_K) -> list[dict]:
+    """Return the top-k passages for a query as structured dicts.
+
+    `score` is Chroma's DISTANCE (lower = more similar), not a similarity.
+    Any future retrieval change (hybrid search, reranker, MMR, thresholds) belongs
+    here so the chatbot and the evals always run exactly the same code.
+    """
+    results = _get_vectorstore().similarity_search_with_score(query, k=k)
+    return [
+        {
+            "source": d.metadata.get("source_name", "unknown"),
+            "page": d.metadata.get("page", 0),
+            "text": d.page_content,
+            "score": float(score),
+        }
+        for d, score in results
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Tool 1: local statute + landmark-case search
 # ---------------------------------------------------------------------------
 @tool
 def search_legal_db(query: str) -> str:
-    """Search the local database of Indian statutes (Consumer Protection Act 2019,
-    E-Commerce Rules, Companies Act, Contract Act, DPDP Act) and landmark cases.
+    """Search the local database of Indian legal texts. It contains ONLY: the Consumer Protection
+    Act 2019, the Consumer Protection (Jurisdiction) Rules 2021, a law-firm commentary on the
+    Consumer Protection (E-Commerce) Rules 2020, and the Indian Contract Act 1872. It does NOT
+    contain the Companies Act, the DPDP Act, other statutes, or any court judgments.
     Use this FIRST for any legal question. Returns passages with source names and pages."""
     try:
-        docs = _get_vectorstore().similarity_search(query, k=6)
+        hits = retrieve(query)
     except Exception as exc:
         return json.dumps({"error": f"Legal database unavailable: {exc}. Run ingest.py first."})
-    if not docs:
+    if not hits:
         return json.dumps({"results": [], "note": "No matching passages found."})
     return json.dumps(
         {
             "results": [
-                {
-                    "source": d.metadata.get("source_name", "unknown"),
-                    "page": d.metadata.get("page", 0),
-                    "text": d.page_content,
-                }
-                for d in docs
+                {"source": h["source"], "page": h["page"], "text": h["text"]}
+                for h in hits
             ]
         }
     )

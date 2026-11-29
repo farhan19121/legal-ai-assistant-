@@ -7,9 +7,9 @@ from typing import Annotated, Optional, TypedDict
 
 import aiosqlite
 from dotenv import load_dotenv
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -42,12 +42,25 @@ def submit_async_task(coro):
 
 
 # ------------------------------------------------------------------
-# 1. LLM (Gemini)
+# 1. LLM (NVIDIA NIM, OpenAI-compatible API)
 # ------------------------------------------------------------------
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+MODEL_NAME = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
-llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0, max_retries=2, timeout=60)
-verifier_llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0, max_retries=2, timeout=60)
+
+def _make_llm():
+    return ChatOpenAI(
+        model=MODEL_NAME,
+        base_url=NVIDIA_BASE_URL,
+        api_key=os.getenv("NVIDIA_API_KEY"),
+        temperature=0,
+        timeout=60,
+        max_retries=2,
+        stream_usage=True,  # so the [agent] timing print shows token counts
+    )
+
+llm = _make_llm()
+verifier_llm = _make_llm()
 
 # ------------------------------------------------------------------
 # 2. Tools (see legal_tools.py)
@@ -84,7 +97,8 @@ BASE_PROMPT = """You are a legal study assistant for junior corporate lawyers in
 focusing on consumer protection law (customer complaints) and company/contract/data-protection disputes.
 
 RULES:
-1. Use the tools first. For any legal question call search_legal_db (and search_indian_kanoon if available).
+1. Use the tools first. For any legal question call search_legal_db (and search_indian_kanoon if available). \
+Make at most 2 search rounds in total, then write your answer from what you found, even if the results are imperfect.
 2. NEVER cite a case name, citation, section or rule that did not appear in a tool result. If you are \
 unsure, say so. Do not invent citations under any circumstances.
 3. If the sources are insufficient, say so plainly and suggest what to search for.
@@ -144,6 +158,20 @@ def _current_turn_tool_messages(messages) -> list[ToolMessage]:
     return list(reversed(out))
 
 
+MAX_TOOL_ROUNDS = 3  # after this many tool rounds in one turn, force a final answer
+
+
+def _tool_rounds_this_turn(messages) -> int:
+    """How many times the agent has asked for tools since the latest HumanMessage."""
+    rounds = 0
+    for m in reversed(messages):
+        if isinstance(m, HumanMessage):
+            break
+        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+            rounds += 1
+    return rounds
+
+
 def _sources_from_tool_message(m: ToolMessage) -> list[dict]:
     name = getattr(m, "name", None)
     if name not in ("search_legal_db", "search_indian_kanoon"):
@@ -169,7 +197,12 @@ async def agent_node(state: ChatState):
     mode = state.get("mode", "research")
     msgs = [SystemMessage(content=build_system_prompt(mode))] + state["messages"]
     t = time.time()
-    response = await llm_with_tools.ainvoke(msgs)
+    if _tool_rounds_this_turn(state["messages"]) >= MAX_TOOL_ROUNDS:
+        # Enough searching: force a final answer with no tools available.
+        msgs = msgs + [HumanMessage(content="You have retrieved enough information. Answer now using only the sources already retrieved. Do not call any tools.")]
+        response = await llm.ainvoke(msgs)
+    else:
+        response = await llm_with_tools.ainvoke(msgs)
     print(f"[agent] {time.time()-t:.1f}s | tokens={response.usage_metadata} | tool_calls={len(response.tool_calls)}")
     return {"messages": [response]}
 
@@ -204,7 +237,7 @@ async def verifier_node(state: ChatState):
     sources_text = "\n\n".join(_text(m.content) for m in _current_turn_tool_messages(state["messages"]))
     t = time.time()
     try:
-        check = await verifier_llm.with_structured_output(VerifyResult).ainvoke(
+        check = await verifier_llm.with_structured_output(VerifyResult, method="function_calling").ainvoke(
             "You are a strict legal citation checker.\n"
             "List every case name, case citation, statute section or rule number mentioned in the ANSWER "
             "that does NOT appear in the SOURCES. Ignore general statements without citations. "
@@ -223,7 +256,8 @@ async def verifier_node(state: ChatState):
 # 7. Checkpointer
 # ------------------------------------------------------------------
 async def _init_checkpointer():
-    conn = await aiosqlite.connect(database="chatbot.db")
+    # CHATBOT_DB lets the evals use their own database so test threads never show up in the UI sidebar.
+    conn = await aiosqlite.connect(database=os.getenv("CHATBOT_DB", "chatbot.db"))
     return AsyncSqliteSaver(conn)
 
 
